@@ -133,6 +133,7 @@ jobs:
             path="${file#"$ROOT"/}"
             encoded=$(printf '%s' "$path" | jq -sRr @uri)
             curl --fail --silent --show-error --path-as-is \
+              -X PUT \
               -H "Authorization: Bearer $OIDC_TOKEN" \
               -H "Content-Type: $(file --brief --mime-type "$file")" \
               --data-binary "@$file" "$API_URL/publish/sessions/$SESSION/objects/$encoded"
