@@ -38,7 +38,6 @@ on:
 
 jobs:
   publish:
-    if: inputs.operation != 'promote'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: ${{ inputs.environment }}
@@ -51,12 +50,14 @@ jobs:
       session: ${{ steps.session.outputs.session }}
     steps:
       - name: Download build artifact
+        if: inputs.operation != 'promote'
         uses: actions/download-artifact@v8.0.2
         with:
           name: ${{ inputs.artifact }}
           path: ${{ runner.temp }}/distribution-artifact
 
       - name: Create release inventory
+        if: inputs.operation != 'promote'
         id: inventory
         env:
           ROOT: ${{ runner.temp }}/distribution-artifact
@@ -94,6 +95,7 @@ jobs:
           echo "token=$token" >> "$GITHUB_OUTPUT"
 
       - name: Create publishing session
+        if: inputs.operation != 'promote'
         id: session
         env:
           API_URL: ${{ inputs.api-url }}
@@ -127,6 +129,7 @@ jobs:
           echo "expires-at=$(jq -er '.expiresAt' <<<"$body")" >> "$GITHUB_OUTPUT"
 
       - name: Upload staged objects
+        if: inputs.operation != 'promote'
         env:
           API_URL: ${{ inputs.api-url }}
           OIDC_TOKEN: ${{ steps.oidc.outputs.token }}
@@ -146,6 +149,7 @@ jobs:
           done < <(find "$ROOT" -type f -print0 | sort -z)
 
       - name: Finalize release
+        if: inputs.operation != 'promote'
         id: finalize
         env:
           API_URL: ${{ inputs.api-url }}
@@ -159,28 +163,8 @@ jobs:
             -H "Authorization: Bearer $OIDC_TOKEN" \
             "$API_URL/publish/sessions/$SESSION/finalize")
           echo "release-url=$(jq -er '.url' <<<"$response")" >> "$GITHUB_OUTPUT"
-
-  promote:
-    if: inputs.operation == 'promote'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    environment: ${{ inputs.environment }}
-    permissions:
-      contents: read
-      id-token: write
-    steps:
-      - name: Request GitHub OIDC token
-        id: oidc
-        env:
-          AUDIENCE: https://dist.senkanthal.org/api/v1/publish
-        shell: bash
-        run: |
-          set -euo pipefail
-          response=$(curl --fail --silent --show-error \
-            -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$AUDIENCE")
-          echo "token=$(jq -er '.value' <<<"$response")" >> "$GITHUB_OUTPUT"
       - name: Promote existing release
+        if: inputs.operation == 'promote'
         env:
           API_URL: ${{ inputs.api-url }}
           OIDC_TOKEN: ${{ steps.oidc.outputs.token }}
