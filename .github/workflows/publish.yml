@@ -107,7 +107,7 @@ jobs:
             --argjson files "$FILES" \
             --argjson totalBytes "$TOTAL_BYTES" \
             '{product: $product, version: $version, files: $files, totalBytes: $totalBytes} + (if $channel == "" then {} else {channel: $channel} end)')
-          response=$(curl --fail --silent --show-error \
+          response=$(curl --fail-with-body --silent --show-error \
             -H "Authorization: Bearer $OIDC_TOKEN" \
             -H 'Content-Type: application/json' \
             --data "$request" "$API_URL/publish/sessions")
