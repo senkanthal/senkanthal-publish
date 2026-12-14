@@ -17,6 +17,10 @@ on:
         required: false
         default: ''
         type: string
+      aliases:
+        required: false
+        default: '[]'
+        type: string
       artifact:
         required: false
         default: ''
@@ -171,10 +175,11 @@ jobs:
           PRODUCT: ${{ inputs.product }}
           VERSION: ${{ inputs.version }}
           CHANNEL: ${{ inputs.channel }}
+          ALIASES: ${{ inputs.aliases }}
         shell: bash
         run: |
           set -euo pipefail
-          request=$(jq -n --arg version "$VERSION" '{version: $version}')
+          request=$(jq -n --arg version "$VERSION" --argjson aliases "$ALIASES" '{version: $version, aliases: $aliases}')
           response=$(curl --silent --show-error --write-out '\n__HTTP_STATUS__:%{http_code}' \
             -X POST \
             -H "Authorization: Bearer $OIDC_TOKEN" \
