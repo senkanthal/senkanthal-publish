@@ -1,0 +1,148 @@
+name: Publish distribution artifact
+
+on:
+  workflow_call:
+    inputs:
+      product:
+        required: true
+        type: string
+      version:
+        required: true
+        type: string
+      channel:
+        required: false
+        default: ''
+        type: string
+      artifact:
+        required: true
+        type: string
+      environment:
+        required: true
+        type: string
+      api-url:
+        required: false
+        default: https://dist.senkanthal.org/api/v1
+        type: string
+    outputs:
+      release-url:
+        description: Published immutable release URL
+        value: ${{ jobs.publish.outputs.release-url }}
+      session:
+        description: Publisher session identifier
+        value: ${{ jobs.publish.outputs.session }}
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: ${{ inputs.environment }}
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    outputs:
+      release-url: ${{ steps.finalize.outputs.release-url }}
+      session: ${{ steps.session.outputs.session }}
+    steps:
+      - name: Download build artifact
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: ${{ inputs.artifact }}
+          path: ${{ runner.temp }}/distribution-artifact
+
+      - name: Create release inventory
+        id: inventory
+        env:
+          ROOT: ${{ runner.temp }}/distribution-artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          inventory=$(mktemp)
+          printf '[]' > "$inventory"
+          total=0
+          while IFS= read -r -d '' file; do
+            path="${file#"$ROOT"/}"
+            size=$(stat -c '%s' "$file")
+            sha256=$(sha256sum "$file" | cut -d ' ' -f 1)
+            content_type=$(file --brief --mime-type "$file")
+            jq --arg path "$path" --argjson size "$size" --arg sha256 "$sha256" --arg contentType "$content_type" \
+              '. + [{path: $path, size: $size, sha256: $sha256, contentType: $contentType}]' "$inventory" > "$inventory.next"
+            mv "$inventory.next" "$inventory"
+            total=$((total + size))
+          done < <(find "$ROOT" -type f -print0 | sort -z)
+          test "$(jq length "$inventory")" -gt 0
+          echo "files=$(jq -c . "$inventory")" >> "$GITHUB_OUTPUT"
+          echo "total-bytes=$total" >> "$GITHUB_OUTPUT"
+
+      - name: Request GitHub OIDC token
+        id: oidc
+        env:
+          AUDIENCE: https://dist.senkanthal.org/api/v1/publish
+        shell: bash
+        run: |
+          set -euo pipefail
+          response=$(curl --fail --silent --show-error \
+            -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$AUDIENCE")
+          token=$(jq -er '.value' <<<"$response")
+          echo "token=$token" >> "$GITHUB_OUTPUT"
+
+      - name: Create publishing session
+        id: session
+        env:
+          API_URL: ${{ inputs.api-url }}
+          OIDC_TOKEN: ${{ steps.oidc.outputs.token }}
+          PRODUCT: ${{ inputs.product }}
+          VERSION: ${{ inputs.version }}
+          CHANNEL: ${{ inputs.channel }}
+          FILES: ${{ steps.inventory.outputs.files }}
+          TOTAL_BYTES: ${{ steps.inventory.outputs.total-bytes }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          request=$(jq -n \
+            --arg product "$PRODUCT" \
+            --arg version "$VERSION" \
+            --arg channel "$CHANNEL" \
+            --argjson files "$FILES" \
+            --argjson totalBytes "$TOTAL_BYTES" \
+            '{product: $product, version: $version, files: $files, totalBytes: $totalBytes} + (if $channel == "" then {} else {channel: $channel} end)')
+          response=$(curl --fail --silent --show-error \
+            -H "Authorization: Bearer $OIDC_TOKEN" \
+            -H 'Content-Type: application/json' \
+            --data "$request" "$API_URL/publish/sessions")
+          echo "session=$(jq -er '.session' <<<"$response")" >> "$GITHUB_OUTPUT"
+          echo "expires-at=$(jq -er '.expiresAt' <<<"$response")" >> "$GITHUB_OUTPUT"
+
+      - name: Upload staged objects
+        env:
+          API_URL: ${{ inputs.api-url }}
+          OIDC_TOKEN: ${{ steps.oidc.outputs.token }}
+          SESSION: ${{ steps.session.outputs.session }}
+          ROOT: ${{ runner.temp }}/distribution-artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          while IFS= read -r -d '' file; do
+            path="${file#"$ROOT"/}"
+            encoded=$(printf '%s' "$path" | jq -sRr @uri)
+            curl --fail --silent --show-error --path-as-is \
+              -H "Authorization: Bearer $OIDC_TOKEN" \
+              -H "Content-Type: $(file --brief --mime-type "$file")" \
+              --data-binary "@$file" "$API_URL/publish/sessions/$SESSION/objects/$encoded"
+          done < <(find "$ROOT" -type f -print0 | sort -z)
+
+      - name: Finalize release
+        id: finalize
+        env:
+          API_URL: ${{ inputs.api-url }}
+          OIDC_TOKEN: ${{ steps.oidc.outputs.token }}
+          SESSION: ${{ steps.session.outputs.session }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          response=$(curl --fail --silent --show-error \
+            -X POST \
+            -H "Authorization: Bearer $OIDC_TOKEN" \
+            "$API_URL/publish/sessions/$SESSION/finalize")
+          echo "release-url=$(jq -er '.url' <<<"$response")" >> "$GITHUB_OUTPUT"
