@@ -107,12 +107,18 @@ jobs:
             --argjson files "$FILES" \
             --argjson totalBytes "$TOTAL_BYTES" \
             '{product: $product, version: $version, files: $files, totalBytes: $totalBytes} + (if $channel == "" then {} else {channel: $channel} end)')
-          response=$(curl --fail-with-body --silent --show-error \
+          response=$(curl --silent --show-error --write-out '\n__HTTP_STATUS__:%{http_code}' \
             -H "Authorization: Bearer $OIDC_TOKEN" \
             -H 'Content-Type: application/json' \
             --data "$request" "$API_URL/publish/sessions")
-          echo "session=$(jq -er '.session' <<<"$response")" >> "$GITHUB_OUTPUT"
-          echo "expires-at=$(jq -er '.expiresAt' <<<"$response")" >> "$GITHUB_OUTPUT"
+          body="${response%$'\n__HTTP_STATUS__:'*}"
+          status="${response##*$'\n__HTTP_STATUS__:'}"
+          if [[ "$status" -ge 400 ]]; then
+            printf '%s\n' "$body" >&2
+            exit 22
+          fi
+          echo "session=$(jq -er '.session' <<<"$body")" >> "$GITHUB_OUTPUT"
+          echo "expires-at=$(jq -er '.expiresAt' <<<"$body")" >> "$GITHUB_OUTPUT"
 
       - name: Upload staged objects
         env:
