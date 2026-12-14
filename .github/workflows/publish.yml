@@ -3,6 +3,10 @@ name: Publish distribution artifact
 on:
   workflow_call:
     inputs:
+      operation:
+        required: false
+        default: publish
+        type: string
       product:
         required: true
         type: string
@@ -14,7 +18,8 @@ on:
         default: ''
         type: string
       artifact:
-        required: true
+        required: false
+        default: ''
         type: string
       environment:
         required: true
@@ -33,6 +38,7 @@ on:
 
 jobs:
   publish:
+    if: inputs.operation != 'promote'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: ${{ inputs.environment }}
@@ -153,3 +159,47 @@ jobs:
             -H "Authorization: Bearer $OIDC_TOKEN" \
             "$API_URL/publish/sessions/$SESSION/finalize")
           echo "release-url=$(jq -er '.url' <<<"$response")" >> "$GITHUB_OUTPUT"
+
+  promote:
+    if: inputs.operation == 'promote'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: ${{ inputs.environment }}
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Request GitHub OIDC token
+        id: oidc
+        env:
+          AUDIENCE: https://dist.senkanthal.org/api/v1/publish
+        shell: bash
+        run: |
+          set -euo pipefail
+          response=$(curl --fail --silent --show-error \
+            -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$AUDIENCE")
+          echo "token=$(jq -er '.value' <<<"$response")" >> "$GITHUB_OUTPUT"
+      - name: Promote existing release
+        env:
+          API_URL: ${{ inputs.api-url }}
+          OIDC_TOKEN: ${{ steps.oidc.outputs.token }}
+          PRODUCT: ${{ inputs.product }}
+          VERSION: ${{ inputs.version }}
+          CHANNEL: ${{ inputs.channel }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          request=$(jq -n --arg version "$VERSION" '{version: $version}')
+          response=$(curl --silent --show-error --write-out '\n__HTTP_STATUS__:%{http_code}' \
+            -X POST \
+            -H "Authorization: Bearer $OIDC_TOKEN" \
+            -H 'Content-Type: application/json' \
+            --data "$request" "$API_URL/products/$PRODUCT/channels/$CHANNEL/promote")
+          body="${response%$'\n__HTTP_STATUS__:'*}"
+          status="${response##*$'\n__HTTP_STATUS__:'}"
+          if [[ "$status" -ge 400 ]]; then
+            printf '%s\n' "$body" >&2
+            exit 22
+          fi
+          echo "$body"
